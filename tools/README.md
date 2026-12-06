@@ -111,11 +111,11 @@ Flags:
   warning; will be removed in a future release). `oplus` enables
   patch7/12/13. All three are skipped with `none` or no `--oem`; they
   are not attempted and do not count as optional misses.
-- `--mode <0|1|2>` — defaults to `0`. Only mode `2` selects patch11a/11b/11c;
-  modes `0` and `1` skip the entire patch, independently of OEM selection.
-- `--require-patch11` — requires `--mode 2`; fail unless patch11a/11b/11c all apply. The disabled-
-  vbmeta cmdline edit is now 11c and part of patch11. `efisp-package.py`
-  enables this automatically for mode 2.
+- `--mode <0|1|2>` — defaults to `0`. Every mode skips patch11 by default,
+  independently of OEM selection; mode `2` permits explicit opt-in.
+- `--require-patch11` — explicitly enable patch11a/11b/11c and fail unless
+  all three apply. Requires `--mode 2`; `efisp-package.py` forwards this
+  flag only when explicitly supplied. The disabled-vbmeta cmdline edit is 11c.
 - `--experimental-vbmeta-cmdline` — deprecated no-op retained for script
   compatibility.
 - `abl_permissive` patch6/10 are always applied during host packaging and
@@ -316,16 +316,20 @@ python3 scripts/efisp-package.py \
   --efi  gbl-chainload.efi \
   [--stock-vbmeta stock_vbmeta.img] \
   [--oem oplus] \
+  [--require-patch11] \
   [--out installed.efi]
 ```
 
 Mode-specific inputs:
 
-The packager forwards `--mode` to `gbl patch`. Requesting
-`--require-patch11` with mode 0/1 is rejected rather than enabling the patch.
-Firmware fallback loads the manifest before patching and selects patch11
-only for `WantProfileSpoof`. Existing cached ABLs are not unpatched; regenerate
-old mode-0/1 EFISP images from stock inputs to remove their earlier patch11.
+The packager forwards `--mode` to `gbl patch`; no mode enables patch11 by
+default. Use `--mode 2 --require-patch11` to explicitly select all three edits
+in the cached ABL. Requesting the flag with mode 0/1 is rejected. Firmware
+dynamic fallback always skips patch11, independently of `WantProfileSpoof`;
+explicit opt-in only affects the host-prepared cache. TEE/SPU profile spoofing
+and profile validation remain enabled in mode 2. Existing cached ABLs are not
+unpatched; regenerate old EFISP images, including mode 2, from stock inputs
+to remove their earlier patch11. Recovery prebuilts also need explicit updates.
 
 For OnePlus/Oppo/Realme packaging, pass `--oem oplus` to include patch12/13
 as well as patch7. For Xiaomi/Redmi, omit `--oem` or use `--oem none`.
@@ -334,7 +338,7 @@ as well as patch7. For Xiaomi/Redmi, omit `--oem` or use `--oem none`.
 | --- | --- | --- | --- |
 | 0 | shared `gbl-chainload.efi` | none | patch6/10 + selected OEM patches; manifest `0x00` |
 | 1 | shared `gbl-chainload.efi` | none | patch6/10 + selected OEM patches; manifest `0x01` |
-| 2 | shared `gbl-chainload.efi` | `--stock-vbmeta` | patch6/10 + required patch11 + selected OEM patches + profile; manifest `0x02` |
+| 2 | shared `gbl-chainload.efi` | `--stock-vbmeta` | patch6/10 + selected OEM patches + profile; explicit `--require-patch11` adds patch11; manifest `0x02` |
 
 For mode 2, `--stock-vbmeta` is the device's main vbmeta image used to
 derive the 120-byte mode-2 profile. It is separate from any partition

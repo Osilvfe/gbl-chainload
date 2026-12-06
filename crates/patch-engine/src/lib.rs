@@ -4,7 +4,7 @@
 //! Mirrors PR1's directory shape:
 //!
 //! - [`abl_permissive`] — always-on cross-OEM patch10 + patch6.
-//! - [`mode2`] — patch11, enabled only for profile spoofing.
+//! - [`mode2`] — patch11, explicitly enabled independently of profile spoofing.
 //! - [`oem`] — Oplus patch12/13, plus host-only patch7.
 //! - [`retired`] — host-only documentation / reference. patch1 (efisp
 //!   recursion) — never wired into an active table.
@@ -198,7 +198,8 @@ impl Engine {
         }
     }
 
-    /// Enable all three parts of patch11 only for mode-2/profile spoofing.
+    /// Explicitly enable all three parts of patch11 for mode-2 locked handoff.
+    /// Profile spoofing alone does not select this patch.
     pub fn with_mode2(mut self, enabled: bool) -> Self {
         self.mode2 = enabled;
         self

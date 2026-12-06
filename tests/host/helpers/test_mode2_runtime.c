@@ -182,6 +182,10 @@ void DynamicPatchLib_EnsureInitWithMode2(int EnableMode2) {
     mPatchMode = EnableMode2;
 }
 
+void DynamicPatchLib_EnsureInit(void) {
+    DynamicPatchLib_EnsureInitWithMode2(0);
+}
+
 void DynamicPatch_Apply(uint8_t *Buffer, uint32_t Size, PATCH_RESULT *Result) {
     (VOID)Buffer;
     (VOID)Size;
@@ -309,7 +313,7 @@ static VOID TestBootFlow(VOID) {
     ResetFlow(TRUE);
     mCachedStatus = EFI_NOT_FOUND;
     assert(BootFlowChainLoad() == EFI_LOAD_ERROR);
-    assert(mDynamicCalls == 1 && mPatchCalls == 1 && mPatchMode == 1);
+    assert(mDynamicCalls == 1 && mPatchCalls == 1 && mPatchMode == 0);
     assert(mStartCalls == 1 && mFreeCalls == 1 && !gMode2HasProfile);
 
     ResetFlow(TRUE);

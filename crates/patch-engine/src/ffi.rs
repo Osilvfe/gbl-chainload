@@ -88,7 +88,7 @@ pub extern "C" fn DynamicPatchLib_EnsureInit() {
     DynamicPatchLib_EnsureInitWithMode2(0);
 }
 
-/// Firmware entry point with explicit mode-2 selection from the manifest.
+/// Firmware entry point with explicit patch11 selection, independent of profile spoofing.
 #[no_mangle]
 pub extern "C" fn DynamicPatchLib_EnsureInitWithMode2(enable_mode2: core::ffi::c_int) {
     unsafe {

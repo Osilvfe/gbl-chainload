@@ -123,7 +123,7 @@ python3 scripts/efisp-package.py \
   >/dev/null 2>&1 \
   && { echo "FAIL: mode 2 accepted without --stock-vbmeta"; exit 1; } || true
 
-# mode 2 success — stock-vbmeta profile + strict patch11 bundle.
+# mode 2 success — stock-vbmeta profile without default patch11.
 VBMETA=tests/fixtures/avb/vbmeta-infiniti-IN-16.0.7.201.img
 if [ -f "$VBMETA" ]; then
   python3 scripts/efisp-package.py \
@@ -133,10 +133,19 @@ if [ -f "$VBMETA" ]; then
     || { echo "FAIL: efisp-package.py mode 2 failed"; cat "$OUT/m2.log"; exit 1; }
   "$H" scan-cached-abl "$OUT/mode2.efi" | grep -q 'status=0' \
     || { echo "FAIL: mode-2 output has no locatable cached-ABL overlay"; exit 1; }
-  assert_argv "$OUT/patch.argv" "--require-patch11" "mode 2 strict patch11"
+  assert_no_argv "$OUT/patch.argv" "--require-patch11" "mode 2 skips default patch11"
   assert_argv "$OUT/patch.argv" "--mode" "mode 2 patch mode flag"
   assert_argv "$OUT/patch.argv" "2" "mode 2 patch mode value"
   assert_argv "$OUT/pack.argv" "0x02" "mode 2 pack manifest bits"
+  python3 scripts/efisp-package.py \
+    --abl "$ABL" --mode 2 --efi "$OUT/base.efi" --stock-vbmeta "$VBMETA" \
+    --oem oplus --require-patch11 --tools-dir "$OUT/tools" --out "$OUT/mode2-patch11.efi" \
+    >"$OUT/m2-patch11.log" 2>&1 \
+    || { echo "FAIL: explicit patch11 packaging failed"; cat "$OUT/m2-patch11.log"; exit 1; }
+  assert_argv "$OUT/patch.argv" "--require-patch11" "mode 2 explicit patch11"
+  assert_argv "$OUT/pack.argv" "0x02" "explicit patch11 preserves mode 2 manifest bits"
+  "$H" scan-cached-abl "$OUT/mode2-patch11.efi" | grep -q 'status=0' \
+    || { echo "FAIL: explicit patch11 output has no locatable cached-ABL overlay"; exit 1; }
 fi
 
 for mode in 0 1; do

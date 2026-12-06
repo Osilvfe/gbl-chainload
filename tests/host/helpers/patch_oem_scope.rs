@@ -116,6 +116,10 @@ fn main() {
         assert_eq!(patch11, snapshot);
 
         for mode in [1, 2] {
+            assert_eq!(
+                host,
+                fs::read(path.with_extension(format!("mode{mode}.efi"))).unwrap()
+            );
             let mut expected_host = host.clone();
             let mut expected_firmware = firmware.clone();
             if mode == 2 {
@@ -139,10 +143,12 @@ fn main() {
             );
             assert_eq!(result.missed_count, 0);
             assert_eq!(selected_host, expected_host);
-            assert_eq!(
-                selected_host,
-                fs::read(path.with_extension(format!("mode{mode}.efi"))).unwrap()
-            );
+            if mode == 2 {
+                assert_eq!(
+                    selected_host,
+                    fs::read(path.with_extension("mode2-patch11.efi")).unwrap()
+                );
+            }
 
             let mut selected_firmware = original.clone();
             let result = Engine::ensure_init()

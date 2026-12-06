@@ -112,10 +112,10 @@ def main():
                                   "none (default) skips them; allowed for any --mode")
     ap.add_argument("--experimental-vbmeta-cmdline", action="store_true",
                     help="deprecated no-op: this edit is now patch11c and "
-                         "is applied automatically in mode 2 only")
+                         "requires --mode 2 --require-patch11")
     ap.add_argument("--require-patch11", action="store_true",
-                    help="require patch11a/11b/11c; only valid with --mode 2 "
-                         "(enabled automatically for that mode)")
+                    help="explicitly enable and require patch11a/11b/11c; "
+                         "only valid with --mode 2 (disabled by default)")
     ap.add_argument("--out", help="output path "
                     "(default: dist/efisp-payload/<abl>-mode<N>.efi)")
     ap.add_argument("--version", action="store_true",
@@ -178,7 +178,7 @@ def main():
                       "--mode", args.mode]
         if args.oem:
             patch_argv += ["--oem", args.oem]
-        if args.mode == "2" or args.require_patch11:
+        if args.require_patch11:
             patch_argv += ["--require-patch11"]
         if args.experimental_vbmeta_cmdline:
             patch_argv += ["--experimental-vbmeta-cmdline"]

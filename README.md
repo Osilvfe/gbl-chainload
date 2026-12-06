@@ -58,7 +58,7 @@ Mode selection and OEM selection are independent:
 | Patch | Scope | Purpose |
 | --- | --- | --- |
 | patch6 / patch10 | Cross-OEM group | Modify ABL fastboot lock-state gates and libavb verification-result handling. |
-| patch11, including 11a / 11b / 11c | mode-2 only, cross-OEM | Publish locked / green handoff state and preserve required vbmeta digest parameters with verification-disabled vbmeta. |
+| patch11, including 11a / 11b / 11c | mode-2 explicit opt-in, cross-OEM | Publish locked / green handoff state and preserve required vbmeta digest parameters with verification-disabled vbmeta. |
 | patch7 | Oplus, host packaging only | Skip ABL's unlocked warning screen and associated wait. |
 | patch12 | Oplus | Keep A/B retry counting and slot switching while bypassing the analyzed fastboot-refusal, reset, and dead-spin branches. |
 | patch13 | Oplus | Make the stored unbootable flag inert for the relevant bootability decisions in this ABL run; leave GPT writes unchanged and do not promise to clear the on-disk flag. |
@@ -67,8 +67,8 @@ Mode selection and OEM selection are independent:
 - Omitting `--oem` or using `--oem none` skips all three on the host; they are not attempted or counted as `MISS`.
 - For Xiaomi / Redmi, omit the option or use `--oem none`. `oneplus` remains a deprecated alias for `oplus`.
 - Firmware fallback from the active-slot ABL enables patch12/13 only when both Oplus-specific marker strings are present. Patch7 remains host-only.
-- patch12/13 remain optional and idempotent. Mode-2 packaging requires all three parts of patch11; a missing part aborts output generation.
-- patch11a/11b/11c are enabled together only for mode-2. mode-0 / mode-1 skip them entirely; mode-1 uses its own protocol hooks rather than patch11. Direct `gbl patch` defaults to mode-0; use `gbl patch --mode 2` to select patch11. Firmware fallback reads the manifest before patching and follows `WantProfileSpoof`.
+- patch12/13 remain optional and idempotent. Patch11 is disabled by default in every mode, including mode-2 packaging and firmware dynamic fallback. TEE/SPU profile spoofing remains enabled in mode-2, independently of patch11.
+- To explicitly enable patch11a/11b/11c together in a cached ABL, use `gbl patch --mode 2 --require-patch11` or add `--require-patch11` to mode-2 packaging. A missing part aborts output generation; mode-0 / mode-1 reject this flag. Firmware dynamic fallback does not apply patch11, even when the cached ABL was explicitly prepared with it.
 
 ### Preservation and mode-1 Persistence Policies
 
@@ -82,7 +82,7 @@ Do not relock or switch slots merely to test these hooks. Existing captures can 
 
 Stock libavb's verification-disabled path can omit `androidboot.vbmeta.{hash_alg,size,digest}` while relying on an orange userspace view. After patch11a/11b report locked / green, that omission can break first-stage mounting. Patch11c removes the disabling branch so the normal handoff publishes those parameters.
 
-`--experimental-vbmeta-cmdline` is now a deprecated no-op because 11c is part of the mode-2-only patch11. Mode-2 packaging automatically passes `--require-patch11`; explicitly requesting that flag with mode-0 / mode-1 is rejected. This does not make mismatched stock/custom AVB chains valid; 11c also reaches the managed-verity helper normally bypassed by the disabled path. Validate the complete image combination rather than treating a patch match as proof of compatibility.
+`--experimental-vbmeta-cmdline` is a deprecated no-op. To enable 11c together with 11a/11b, explicitly pass `--mode 2 --require-patch11`; neither profile spoofing nor mode-2 packaging enables these edits by default. This does not make mismatched stock/custom AVB chains valid; 11c also reaches the managed-verity helper normally bypassed by the disabled path. Validate the complete image combination rather than treating a patch match as proof of compatibility. See the [DSU compatibility analysis](docs/research/dsu-mode2-avb.md) for the consequences of presenting green to first-stage init.
 
 ## Building from Source
 
@@ -153,14 +153,14 @@ target/release/gbl inspect dist/efisp-payload/device-mode2-debug.efi
 ```
 
 - For mode-0 / mode-1, change `--mode` to `0` / `1` and remove `--stock-vbmeta`. Keep `--oem oplus` for the Oplus-specific patches.
-- mode-2 requires `--stock-vbmeta` and automatically enables `--require-patch11`.
+- mode-2 requires `--stock-vbmeta` for its TEE/SPU profile; patch11 stays disabled unless `--require-patch11` is explicitly added.
 - The **packaging script** forwards its mode to `gbl patch --mode`; it is not a base firmware build option.
 - The script unwraps, patches, derives the profile, and concatenates the payload; **it does not flash your device**.
 - `inspect` checks container structure and integrity, not hardware compatibility. Also verify that the final file fits the target EFISP partition.
 
 See the [host-tool documentation](tools/README.md) for more options.
 
-Existing EFISP images may already contain patch11 from the old all-mode policy. This change does not undo those cached ABL edits; rebuild and repackage mode-0 / mode-1 images from stock inputs to obtain the new behavior.
+Existing EFISP images may already contain patch11 from earlier policies. This change does not undo cached ABL edits; rebuild and repackage from stock inputs, including mode-2 images, to obtain the new default. Old packaged firmware and recovery prebuilts are not updated automatically.
 
 ## Temporary Loading and the Two Fastboots
 
@@ -363,7 +363,7 @@ bash tests/host/103_usb_msc.sh
 bash tests/host/104_slot_attrs.sh
 ```
 
-`098` checks all fixtures in mode-0 / mode-1 / mode-2 on both host and firmware engine paths: patch11 is absent in modes 0/1 and present in mode 2, while OEM selection, vendor detection, the 6+3 patch12/13 instruction rewrites, idempotency, and unchanged GPT write sites are also verified.
+`098` checks all fixtures on both host and firmware engine paths: patch11 is absent by default in every mode, remains available by explicit mode-2 opt-in, and is rejected in modes 0/1. OEM selection, vendor detection, the 6+3 patch12/13 instruction rewrites, idempotency, and unchanged GPT write sites are also verified.
 
 `099` exercises the firmware C boot flow and QSEE wrappers with mocked firmware services: profile failure aborts before ABL access, retries clear stale state, and only confirmed KeyMaster handles receive mode-2 rewrites. It does not replace device testing.
 

@@ -71,9 +71,12 @@ python3 efisp-package.py \
   --out          installed-mode2.efi
 ```
 
-The packager forwards the mode to `gbl patch`: patch11a/11b/11c are enabled
-only for mode 2 and are required there. Modes 0/1 skip patch11; use
-`--oem oplus` independently to include patch7/12/13 on Oplus devices.
+The packager forwards the mode to `gbl patch`: all modes skip patch11 by
+default, while mode 2 retains TEE/SPU profile spoofing. To explicitly enable
+and require patch11a/11b/11c in the cached ABL, add `--require-patch11` with
+mode 2; modes 0/1 reject it. Firmware dynamic fallback skips patch11.
+Regenerate old packages from stock inputs to remove existing cached edits.
+Use `--oem oplus` independently to include patch7/12/13 on Oplus devices.
 
 Before booting, inspect the appended GBLP1 payload:
 

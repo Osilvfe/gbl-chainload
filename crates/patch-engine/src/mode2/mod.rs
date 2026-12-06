@@ -1,8 +1,8 @@
-//! Cross-OEM patches enabled only for the profile-spoof mode.
+//! Cross-OEM patches explicitly available for the profile-spoof mode.
 //!
 //! Patch11a/11b/11c form one idempotent locked-handoff patch. Host
-//! packaging selects it with `--mode 2`; firmware selects it from the
-//! loaded manifest's `WantProfileSpoof` bit.
+//! packaging selects it with `--mode 2 --require-patch11`. Profile spoofing
+//! alone does not enable it; normal firmware fallback leaves it disabled.
 
 pub mod locked_handoff;
 pub mod vbmeta_disabled_cmdline;

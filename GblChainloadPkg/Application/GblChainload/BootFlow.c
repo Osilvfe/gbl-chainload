@@ -82,7 +82,7 @@ RunDynamicPatchOnSlotAbl (
   GBL_INFO ("BootFlow: ABL loaded from flash — %u bytes\n", *PeSize);
 
   /* 2b. Initialize patch table aggregator + apply patches. */
-  DynamicPatchLib_EnsureInitWithMode2 (gManifest.WantProfileSpoof);
+  DynamicPatchLib_EnsureInit ();
   DynamicPatch_Apply (*Pe, *PeSize, &PatchRes);
 
   GBL_INFO ("BootFlow: patches applied=%u missed=%u worst=%d\n",

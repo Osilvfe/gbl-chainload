@@ -83,8 +83,8 @@ typedef int GBL_OEM;
  * Replaces DynamicPatchLib_EnsureInit() from the deleted PatchTable.c. */
 void DynamicPatchLib_EnsureInit(void);
 
-/* Firmware path with explicit mode-2 selection from WantProfileSpoof.
- * Nonzero enables patch11a/11b/11c; zero skips the entire patch. */
+/* Firmware path with explicit patch11 selection, independent of profile spoofing.
+ * Nonzero enables patch11a/11b/11c; normal fallback leaves it disabled. */
 void DynamicPatchLib_EnsureInitWithMode2(int enable_mode2);
 
 /* Host path: runtime scope selector. Aggregates the active table from:

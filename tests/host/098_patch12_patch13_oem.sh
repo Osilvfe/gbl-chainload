@@ -52,20 +52,17 @@ for image in "${images[@]}"; do
   fi
 
   for mode in 1 2; do
-    extra=()
-    [[ "$mode" == 2 ]] && extra=(--require-patch11)
     target/release/gbl patch --in "$pe" --mode "$mode" --oem "$oem" \
-      "${extra[@]}" --out "$OUT/$name.mode$mode.efi" >"$OUT/$name.mode$mode.log" 2>&1
-    if [[ "$mode" == 2 ]]; then
-      grep -qF 'patch11-locked-handoff-bootconfig [mode-2, optional] -> OK' "$OUT/$name.mode$mode.log"
-    else
-      cmp "$OUT/$name.selected.efi" "$OUT/$name.mode$mode.efi"
-      if grep -qF 'patch11-' "$OUT/$name.mode$mode.log"; then
-        echo "FAIL: $name — mode 1 attempted patch11"
-        exit 1
-      fi
+      --out "$OUT/$name.mode$mode.efi" >"$OUT/$name.mode$mode.log" 2>&1
+    cmp "$OUT/$name.selected.efi" "$OUT/$name.mode$mode.efi"
+    if grep -qF 'patch11-' "$OUT/$name.mode$mode.log"; then
+      echo "FAIL: $name — mode $mode attempted patch11 without an explicit request"
+      exit 1
     fi
   done
+  target/release/gbl patch --in "$pe" --mode 2 --oem "$oem" --require-patch11 \
+    --out "$OUT/$name.mode2-patch11.efi" >"$OUT/$name.mode2-patch11.log" 2>&1
+  grep -qF 'patch11-locked-handoff-bootconfig [mode-2, optional] -> OK' "$OUT/$name.mode2-patch11.log"
 done
 
 for mode in 0 1; do
@@ -83,8 +80,9 @@ from pathlib import Path
 source = Path('GblChainloadPkg/Application/GblChainload/BootFlow.c').read_text()
 flow = source.split('BootFlowChainLoad (VOID)', 1)[1]
 assert flow.index('GblPayload_LoadManifest (') < flow.index('RunDynamicPatchOnSlotAbl ('), 'manifest must precede dynamic patching'
-assert 'DynamicPatchLib_EnsureInitWithMode2 (gManifest.WantProfileSpoof)' in source
-print('PASS: firmware reads the manifest before selecting patch11')
+assert 'DynamicPatchLib_EnsureInit ();' in source
+assert 'DynamicPatchLib_EnsureInitWithMode2 (gManifest.WantProfileSpoof)' not in source
+print('PASS: firmware loads the profile independently of default patch11 selection')
 PY
 
 "$OUT/check" "${pes[@]}" >"$OUT/matrix.log" 2>"$OUT/engine.log"
