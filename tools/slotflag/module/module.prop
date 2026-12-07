@@ -1,0 +1,6 @@
+id=gbl-slotflag
+name=GBL Slot Flag
+version=v1.2
+versionCode=3
+author=gbl-chainload
+description=Bench toolbox: read/write Qualcomm ABL A/B slot attributes (GPT of boot_a/boot_b) for patch12/patch13, plus a post-fs-data boot-state projection (locked/green) for mode-2 builds that no longer apply patch11; the genuine vbmeta digest/size are logged and left untouched.

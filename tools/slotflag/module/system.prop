@@ -1,0 +1,21 @@
+# gbl-slotflag — boot-state projection (declarative half).
+#
+# mode-2 no longer applies patch11, so ABL hands Android the real
+# unlocked/orange state and first-stage init (DSU, AVB, FBE) behaves correctly.
+# This module restores the locked/green *userspace* view for everything that
+# starts after post-fs-data.
+#
+# KernelSU loads this file via `resetprop -n`, i.e. by writing the property
+# area directly — the only way to rewrite an already-set `ro.*` property — and
+# it does so after this module's post-fs-data.sh has logged the genuine
+# handoff, so the real values stay recoverable from
+# /data/adb/gbl-slotflag/bootstate.log.
+#
+# Only the three properties patch11 used to force. Anything else (a property a
+# stock locked device does not publish) would be a new inconsistency, so keep
+# this list short. /proc/bootconfig, /proc/cmdline, dmesg and
+# /sys/module/oplusboot parameters are outside the property system and are not
+# affected by this file.
+ro.boot.vbmeta.device_state=locked
+ro.boot.verifiedbootstate=green
+ro.boot.flash.locked=1

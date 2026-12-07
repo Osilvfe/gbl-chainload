@@ -1,0 +1,143 @@
+#!/system/bin/sh
+# slotctl — stable wrapper around `gbl slot` for the WebUI and for manual use.
+#
+# Everything the WebUI needs goes through this file so the HTML stays dumb:
+# paths are fixed here, the backup directory is created on demand, and every
+# command answers with `key=value` lines.
+set -u
+
+MODDIR=${0%/*}
+BIN="$MODDIR/gbl"
+BAK=/data/adb/gbl-slotflag/backup
+
+fail() {
+  echo "error=$*"
+  exit 1
+}
+
+[ -x "$BIN" ] || fail "gbl missing at $BIN"
+
+# The backup directory is only needed for backup/restore; a read or a plain
+# attribute write must still work if /data is not writable for some reason.
+BAK_OK=1
+mkdir -p "$BAK" 2>/dev/null || BAK_OK=0
+
+
+# ---- boot-state projection ---------------------------------------------
+# mode-2 no longer applies patch11, so ABL hands Android the real
+# unlocked/orange state. post-fs-data.sh projects locked/green back for
+# everything that starts after first-stage init (DSU/AVB keep the truth).
+# `bootstate apply` does the same live, without a reboot, for testing.
+
+BS_LOG=/data/adb/gbl-slotflag/bootstate.log
+
+resetprop_cmd() {
+  if command -v resetprop >/dev/null 2>&1; then
+    echo resetprop
+  elif [ -x /data/adb/ksu/bin/resetprop ]; then
+    echo /data/adb/ksu/bin/resetprop
+  elif command -v ksud >/dev/null 2>&1; then
+    echo "ksud resetprop"
+  elif [ -x /data/adb/ksud ]; then
+    echo "/data/adb/ksud resetprop"
+  else
+    return 1
+  fi
+}
+
+bootstate_state() {
+  if [ -f /data/adb/modules/gbl-slotflag/disable ] ||
+     [ -f /data/adb/modules/gbl-slotflag/remove ]; then
+    echo "module.enabled=0"
+  else
+    echo "module.enabled=1"
+  fi
+  echo "log=$BS_LOG"
+  echo "want.verifiedbootstate=green"
+  echo "want.device_state=locked"
+  echo "want.flash_locked=1"
+  echo "now.verifiedbootstate=$(getprop ro.boot.verifiedbootstate 2>/dev/null)"
+  echo "now.device_state=$(getprop ro.boot.vbmeta.device_state 2>/dev/null)"
+  echo "now.flash_locked=$(getprop ro.boot.flash.locked 2>/dev/null)"
+  echo "now.secureboot_lockstate=$(getprop ro.secureboot.lockstate 2>/dev/null)"
+  echo "now.vbmeta_digest=$(getprop ro.boot.vbmeta.digest 2>/dev/null)"
+  echo "now.vbmeta_size=$(getprop ro.boot.vbmeta.size 2>/dev/null)"
+  # Genuine handoff. Root-only sources; this is what the projection hides
+  # from ordinary property readers but not from these files.
+  for f in /proc/bootconfig /proc/cmdline; do
+    [ -r "$f" ] || continue
+    tr ' ' '\n' <"$f" 2>/dev/null |
+      grep -Ei 'verifiedbootstate|vbmeta\.|flash\.locked' 2>/dev/null |
+      head -n 8 |
+      awk -v f="$f" -v k="handoff.${f##*/}" '{ printf "%s.%d=%s:%s\n", k, NR, f, $0 }'
+  done
+  if [ -r "$BS_LOG" ]; then
+    tail -n 5 "$BS_LOG" 2>/dev/null | awk '{ printf "log.%d=%s\n", NR, $0 }'
+  fi
+  return 0
+}
+
+bootstate_apply() {
+  rp=$(resetprop_cmd) || { echo "error=no resetprop (KernelSU/Magisk needed)"; return 1; }
+  $rp -n ro.boot.vbmeta.device_state locked 2>&1
+  $rp -n ro.boot.verifiedbootstate green 2>&1
+  $rp -n ro.boot.flash.locked 1 2>&1
+  echo "verifiedbootstate=$(getprop ro.boot.verifiedbootstate 2>/dev/null)"
+  echo "device_state=$(getprop ro.boot.vbmeta.device_state 2>/dev/null)"
+  echo "flash_locked=$(getprop ro.boot.flash.locked 2>/dev/null)"
+  return 0
+}
+
+cmd=${1:-state}
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+  state)
+    out=$("$BIN" slot show "$@" 2>&1) || { echo "$out"; exit 1; }
+    echo "backup_dir=$BAK"
+    echo "backup_ready=$BAK_OK"
+    echo "$out"
+    ;;
+  set)
+    "$BIN" slot set "$@" 2>&1
+    exit $?
+    ;;
+  backup)
+    [ "$BAK_OK" = 1 ] || fail "cannot create $BAK (root required)"
+    ts=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo unknown)
+    f="$BAK/gpt-$ts.bin"
+    out=$("$BIN" slot backup --out "$f" 2>&1) || { echo "$out"; exit 1; }
+    [ -f "$f" ] || fail "backup produced no file"
+    echo "path=$f"
+    echo "size=$(wc -c <"$f" 2>/dev/null | tr -d ' ')"
+    ;;
+  backups)
+    # newest first; may be empty
+    [ "$BAK_OK" = 1 ] || exit 0
+    ls -1t "$BAK"/*.bin 2>/dev/null | head -20
+    ;;
+  restore)
+    [ "$BAK_OK" = 1 ] || fail "cannot create $BAK (root required)"
+    f=${1:-}
+    if [ -z "$f" ]; then
+      f=$(ls -1t "$BAK"/*.bin 2>/dev/null | head -1)
+    fi
+    [ -n "$f" ] || fail "no backup found in $BAK"
+    [ -f "$f" ] || fail "no such file: $f"
+    out=$("$BIN" slot restore --in "$f" 2>&1) || { echo "$out"; exit 1; }
+    echo "$out"
+    echo "path=$f"
+    ;;
+  bootstate)
+    sub=${1:-state}
+    [ $# -gt 0 ] && shift
+    case "$sub" in
+      state) bootstate_state ;;
+      apply) bootstate_apply ;;
+      *) fail "unknown bootstate command: $sub (state|apply)" ;;
+    esac
+    ;;
+  *)
+    fail "unknown command: $cmd (state|set|backup|backups|restore|bootstate)"
+    ;;
+esac

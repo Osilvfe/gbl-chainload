@@ -13,6 +13,14 @@ Repository-wide contribution and device-safety rules live in
 | [project/](project/README.md) | Project decisions and upstream issue tracking / 项目决策与上游问题 |
 | [archive/](archive/README.md) | Historical plans, specifications, snapshots and validation evidence / 历史归档 |
 
+## Helper components / 辅助组件
+
+- [../tools/slotflag/](../tools/slotflag/) — `gbl slot` host tooling plus the
+  KernelSU module that reads/writes A/B slot attributes and projects a
+  `locked`/`green` boot-state view for mode-2 builds without patch11.
+  Userspace only: first-stage init, DSU, AVB and KeyMint keep the real state.
+  / AB 槽属性工具与该模块（含不带 patch11 时的用户态状态投影）。
+
 ## Source and data boundaries
 
 - Keep technical findings in `research/`, not hidden session-note folders.
