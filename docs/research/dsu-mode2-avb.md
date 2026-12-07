@@ -134,6 +134,42 @@ KernelSU 的常规 `post-fs-data`、`service.sh` 和启动后属性伪装发生�
 实机验证成功的专项证据。上游通用 mode-2 行为不能直接替代本机 DSU、
 原有密钥和数据解密验证。
 
+## mode-2 profile 的 `vbh` 必须覆盖整条 vbmeta 链
+
+KeyMint 的 `SET_VBH` 和 bootconfig 的 `androidboot.vbmeta.digest` 来自
+同一个值。ABL 在 `VerifiedBoot.c` 的 `ComputeVbMetaDigest()` 里按顺序
+对内存中的**每一个** vbmeta 镜像做 SHA-256：根 vbmeta 之后依次是链式
+描述符指向的 `boot`、`dtbo`、`recovery`、`vbmeta_system`、
+`vbmeta_vendor`。`avb_cmdline.c` 把同一摘要写成
+`androidboot.vbmeta.digest`，并把各镜像大小之和写成
+`androidboot.vbmeta.size`。
+
+因此只在根 vbmeta 上算 `vbh` 的 profile 与设备不一致：安全处理器里的
+值会和 `ro.boot.vbmeta.digest`（以及 attestation 的
+`verifiedBootHash`）不同。只要检测方把两者放在一起比对，这就是一个
+明显的篡改信号，即使 `verifiedbootstate` / `device_state` 属性已被
+投影成 locked/green。
+
+fairlady PLZ110（系统 17.0.1.200、ABL 16.0.5.701）实测：
+
+| 口径 | 值 |
+| --- | --- |
+| 设备 `ro.boot.vbmeta.digest` | `9d6a1953…6d75046c` |
+| 设备 `ro.boot.vbmeta.size` | 19520 = 8192 + 2368 + 2240 + 2240 + 2624 + 1856 |
+| 仅根 vbmeta（旧 profile） | `c8f299d8…3dc3b640` |
+
+工具已按链路计算，`--chain` 可重复传入，每项可以是独立的 vbmeta 镜像
+或末尾带 AVB footer 的整分区镜像（按 footer 里的 offset/size 切片）：
+`gbl mode2 derive|build --chain …`、`scripts/mode2-profile.py derive
+--chain …`、`scripts/efisp-package.py --chain …`。省略 `--chain` 时，
+若根 vbmeta 含链式描述符，工具会在 stderr 明确警告生成值不会匹配设备。
+主机测试 `tests/host/124_mode2_chain_vbh.sh` 固定了切片、footer、
+截断拒绝与 Python/Rust 一致性。
+
+注意：链摘要取决于设备上实际的 `boot`/`dtbo`/`recovery`/`vbmeta_*`。
+系统更新改变这些分区后，profile 的 `vbh` 必须用新镜像重新生成；该值
+本身是公开摘要，不泄露签名私钥。
+
 ## 其他方案的取舍
 
 | 方案 | 效果与限制 |

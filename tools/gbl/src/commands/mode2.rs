@@ -48,6 +48,14 @@ struct DeriveArgs {
     /// Output TOML path.
     #[arg(short)]
     o: PathBuf,
+    /// Chained vbmeta image, in root-descriptor order (repeatable).
+    ///
+    /// ABL hashes the root vbmeta followed by every chained vbmeta blob and
+    /// publishes that as `androidboot.vbmeta.digest`; the same value goes to
+    /// KeyMint SET_VBH. Without these the profile's `vbh` only matches devices
+    /// that have no chain descriptors.
+    #[arg(long = "chain", value_name = "IMAGE")]
+    chain: Vec<PathBuf>,
 }
 
 #[derive(ClapArgs, Debug)]
@@ -66,15 +74,18 @@ struct BuildArgs {
     /// Output binary path (the intermediate TOML is buffered in memory).
     #[arg(short)]
     o: PathBuf,
+    /// Chained vbmeta image, in root-descriptor order (repeatable).
+    #[arg(long = "chain", value_name = "IMAGE")]
+    chain: Vec<PathBuf>,
 }
 
 pub fn run(args: Args) -> Result<(), GblError> {
     match args.sub {
-        Sub::Derive(a) => do_derive(&a.vbmeta, &a.o),
+        Sub::Derive(a) => do_derive(&a.vbmeta, &a.chain, &a.o),
         Sub::Compile(a) => do_compile(&a.toml, &a.o),
         Sub::Build(a) => {
             // derive → in-memory TOML → compile → write binary.
-            let toml = derive_to_string(&a.vbmeta)?;
+            let toml = derive_to_string(&a.vbmeta, &a.chain)?;
             let bin = mode2_profile_core::compile(&toml).map_err(|e| {
                 GblError::runtime(format!("error: compile: {:?}", e))
             })?;
@@ -145,7 +156,7 @@ fn do_compile(input: &Path, output: &Path) -> Result<(), GblError> {
 /// `gbl mode2 build`. The exact format mirrors the Python `cmd_derive`
 /// output byte-for-byte (PosixPath comment, hex literals without leading
 /// zeros, …) and the C tool's `derive_main`.
-fn derive_to_string(vbmeta_path: &Path) -> Result<String, GblError> {
+fn derive_to_string(vbmeta_path: &Path, chain_paths: &[PathBuf]) -> Result<String, GblError> {
     let img = slurp(vbmeta_path)?;
     if img.len() < avb_parse::VBMETA_HEADER_SIZE {
         return Err(GblError::runtime(format!(
@@ -186,12 +197,44 @@ fn derive_to_string(vbmeta_path: &Path) -> Result<String, GblError> {
     // pubkey_digest = SHA256(pubkey)
     let pubkey_digest: [u8; 32] = Sha256::digest(pubkey).into();
 
-    // vbh = SHA256(image[0 .. 256 + auth + aux])
+    // Without --chain the digest is root-only. That silently diverges from
+    // what the device reports, so make the mistake loud whenever the root
+    // declares chained partitions.
+    if chain_paths.is_empty() {
+        let names: Vec<String> = vbm
+            .descriptors()
+            .flatten()
+            .filter_map(|d| match d {
+                avb_parse::Descriptor::ChainPartition(c) => {
+                    Some(String::from_utf8_lossy(c.partition_name).into_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        if !names.is_empty() {
+            eprintln!(
+                "warning: root vbmeta declares chain partitions ({}); --chain \
+                 was not given, so vbh is the root-only digest and will NOT \
+                 match the device's androidboot.vbmeta.digest / KeyMint SET_VBH",
+                names.join(", ")
+            );
+        }
+    }
+
+    // vbh = SHA256(root_blob || chain blobs), the same inputs and order ABL's
+    // ComputeVbMetaDigest() uses. With no --chain this is the root-only digest,
+    // which only matches a device whose root vbmeta has no chain descriptors.
     let auth = vbm.header.authentication_data_block_size;
     let aux = vbm.header.auxiliary_data_block_size;
     let vbmeta_size =
         (avb_parse::VBMETA_HEADER_SIZE as u64) + auth + aux;
-    let vbh: [u8; 32] = Sha256::digest(&img[..vbmeta_size as usize]).into();
+    let mut vbh_ctx = Sha256::new();
+    vbh_ctx.update(&img[..vbmeta_size as usize]);
+    for chain_path in chain_paths {
+        let slice = vbmeta_slice(chain_path)?;
+        vbh_ctx.update(&slice);
+    }
+    let vbh: [u8; 32] = vbh_ctx.finalize().into();
 
     // sha256 of the whole file (for the provenance comment).
     let src_sha = Sha256::digest(&img);
@@ -275,13 +318,69 @@ fn derive_to_string(vbmeta_path: &Path) -> Result<String, GblError> {
     Ok(out)
 }
 
-fn do_derive(vbmeta_path: &Path, out_path: &Path) -> Result<(), GblError> {
+/// Extract the meaningful vbmeta bytes from a chain image.
+///
+/// Accepts a standalone vbmeta image (`AVB0` at offset 0) or a whole partition
+/// image carrying an AVB footer (`AVBf` in the last 64 bytes). A truncated tail
+/// that contains only the footer cannot be used: the caller must supply the
+/// full partition or the extracted blob.
+fn vbmeta_slice(path: &Path) -> Result<Vec<u8>, GblError> {
+    let data = slurp(path)?;
+    if data.len() >= avb_parse::VBMETA_HEADER_SIZE && &data[0..4] == b"AVB0" {
+        let vbm = avb_parse::parse_vbmeta(&data).map_err(|_| {
+            GblError::runtime(format!(
+                "error: {}: malformed chain vbmeta",
+                path.display()
+            ))
+        })?;
+        let total = (avb_parse::VBMETA_HEADER_SIZE as u64)
+            + vbm.header.authentication_data_block_size
+            + vbm.header.auxiliary_data_block_size;
+        if total > data.len() as u64 {
+            return Err(GblError::runtime(format!(
+                "error: {}: chain vbmeta declares {total} bytes but file is {}",
+                path.display(),
+                data.len()
+            )));
+        }
+        return Ok(data[..total as usize].to_vec());
+    }
+    if data.len() >= 64 {
+        let foot = &data[data.len() - 64..];
+        if &foot[0..4] == b"AVBf" {
+            let be = |r: std::ops::Range<usize>| {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&foot[r]);
+                u64::from_be_bytes(b)
+            };
+            let offset = be(20..28);
+            let size = be(28..36);
+            let end = offset
+                .checked_add(size)
+                .ok_or_else(|| GblError::runtime("error: avb footer overflow".to_string()))?;
+            if end > data.len() as u64 {
+                return Err(GblError::runtime(format!(
+                    "error: {}: partition truncated (vbmeta at {offset}+{size}, file {})",
+                    path.display(),
+                    data.len()
+                )));
+            }
+            return Ok(data[offset as usize..end as usize].to_vec());
+        }
+    }
+    Err(GblError::runtime(format!(
+        "error: {}: not a vbmeta image and no AVB footer",
+        path.display()
+    )))
+}
+
+fn do_derive(vbmeta_path: &Path, chain_paths: &[PathBuf], out_path: &Path) -> Result<(), GblError> {
     // Re-implements derive_to_string but with the C tool's exact stdout
     // ordering: "wrote <out>\n" first, then the digest block. We can't
     // easily refactor derive_to_string to return BOTH the TOML and the
     // commentary fields without duplicating most of its body, so just
     // re-derive here, printing in the right order.
-    let toml = derive_to_string(vbmeta_path)?;
+    let toml = derive_to_string(vbmeta_path, chain_paths)?;
     std::fs::write(out_path, &toml).map_err(|e| {
         let _ = std::fs::remove_file(out_path);
         GblError::runtime(format!(

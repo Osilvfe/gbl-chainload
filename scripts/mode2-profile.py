@@ -19,6 +19,7 @@ import re
 import struct
 import sys
 from pathlib import Path
+from typing import Sequence
 
 try:
     import tomllib  # Python 3.11+
@@ -91,25 +92,83 @@ def _parse_props(blob: bytes, avbtool) -> dict:
     return props
 
 
-def _compute_vbh(blob: bytes, avbtool) -> bytes:
-    """vbh = sha256 of the meaningful vbmeta bytes (header + auth + aux blocks).
-
-    This intentionally hashes only the root vbmeta (header + auth + aux);
-    `avbtool calculate_vbmeta_digest` additionally hashes chain-partition vbmeta
-    blobs and produces a different value on images with chain descriptors; the
-    device ABL's SET_VBH receives only the root digest.  We compute it inline
-    rather than spawning the subprocess so that chain-partition images
-    (boot.img, dtbo.img, …) do not need to be present alongside the vbmeta
-    fixture.
-    """
-    header = avbtool.AvbVBMetaHeader(blob[:256])
-    size = (header.SIZE
-            + header.authentication_data_block_size
-            + header.auxiliary_data_block_size)
+def _blob_len(blob: bytes, label: str) -> int:
+    """Length of the meaningful part of a vbmeta image (header + auth + aux)."""
+    if len(blob) < 256 or blob[:4] != b"AVB0":
+        raise SystemExit(f"error: {label}: not a vbmeta image (bad magic)")
+    auth = int.from_bytes(blob[12:20], "big")
+    aux = int.from_bytes(blob[20:28], "big")
+    size = 256 + auth + aux
     if size > len(blob):
         raise SystemExit(
-            f"error: vbmeta blob declares {size} bytes but file is only {len(blob)}")
-    return hashlib.sha256(blob[:size]).digest()
+            f"error: {label}: vbmeta declares {size} bytes but file is only {len(blob)}")
+    return size
+
+
+def _chain_slice(path: Path) -> bytes:
+    """Load one chained vbmeta blob.
+
+    Accepts a standalone vbmeta image (`AVB0` at 0) or a whole partition image
+    carrying an AVB footer (`AVBf` in the last 64 bytes).
+    """
+    data = path.read_bytes()
+    if len(data) >= 256 and data[:4] == b"AVB0":
+        return data[:_blob_len(data, str(path))]
+    if len(data) >= 64 and data[-64:-60] == b"AVBf":
+        foot = data[-64:]
+        offset = int.from_bytes(foot[20:28], "big")
+        size = int.from_bytes(foot[28:36], "big")
+        if offset + size > len(data):
+            raise SystemExit(
+                f"error: {path}: partition truncated "
+                f"(vbmeta at {offset}+{size}, file {len(data)})")
+        return data[offset:offset + size]
+    raise SystemExit(f"error: {path}: not a vbmeta image and no AVB footer")
+
+
+def _chain_descriptors(blob: bytes) -> list:
+    """Names of the chain partitions declared by the root vbmeta (best effort)."""
+    if len(blob) < 256 or blob[:4] != b"AVB0":
+        return []
+    auth = int.from_bytes(blob[12:20], "big")
+    aux = int.from_bytes(blob[20:28], "big")
+    if 256 + auth + aux > len(blob):
+        return []
+    desc = blob[256 + auth:256 + auth + aux]
+    names = []
+    off = 0
+    while off + 16 <= len(desc):
+        tag = int.from_bytes(desc[off:off + 8], "big")
+        nbf = int.from_bytes(desc[off + 8:off + 16], "big")
+        if tag == 4 and nbf >= 76:  # AVB_DESCRIPTOR_TAG_CHAIN_PARTITION
+            body = desc[off + 16:off + 16 + nbf]
+            name_len = int.from_bytes(body[4:8], "big")
+            name = body[76:76 + name_len]
+            names.append(name.decode("utf-8", "replace"))
+        if nbf == 0:
+            break
+        off += 16 + nbf
+    return names
+
+
+def _compute_vbh(blob: bytes, avbtool, chain: Sequence[Path] = ()) -> bytes:
+    """vbh = sha256(root_blob || chain_blob[0] || chain_blob[1] || …).
+
+    This mirrors ABL's `ComputeVbMetaDigest()` (`VerifiedBoot.c`), which hashes
+    every loaded vbmeta image in chain-descriptor order and publishes the result
+    as `androidboot.vbmeta.digest`; KeyMint SET_VBH receives the same value.
+
+    Hashing the root blob alone is only correct for a device whose root vbmeta
+    carries no chain descriptors. For a typical Qualcomm image the chain also
+    covers boot, dtbo, recovery, vbmeta_system and vbmeta_vendor, so pass
+    `--chain` for each of them in descriptor order or the profile's `vbh` will
+    not match the device.
+    """
+    ctx = hashlib.sha256()
+    ctx.update(blob[:_blob_len(blob, "root vbmeta")])
+    for path in chain:
+        ctx.update(_chain_slice(Path(path)))
+    return ctx.digest()
 
 
 # ===================== encoders =====================
@@ -161,7 +220,18 @@ def cmd_derive(args) -> int:
 
     rot_digest = hashlib.sha256(pubkey + b"\x00").digest()
     pubkey_digest = hashlib.sha256(pubkey).digest()
-    vbh = _compute_vbh(blob, avbtool)
+    chain = list(getattr(args, "chain", None) or [])
+    if not chain:
+        chains = _chain_descriptors(blob)
+        if chains:
+            print(
+                "warning: root vbmeta declares chain partitions "
+                f"({', '.join(chains)}); --chain was not given, so vbh is the "
+                "root-only digest and will NOT match the device's "
+                "androidboot.vbmeta.digest / KeyMint SET_VBH",
+                file=sys.stderr,
+            )
+    vbh = _compute_vbh(blob, avbtool, chain)
 
     os_ver_str = props.get("com.android.build.boot.os_version")
     spl_str = props.get("com.android.build.boot.security_patch")
@@ -271,6 +341,11 @@ def main() -> int:
     d = sub.add_parser("derive", help="derive a profile TOML from a vbmeta image")
     d.add_argument("vbmeta", help="stock vbmeta.img")
     d.add_argument("-o", "--output", required=True, help="output profile TOML path")
+    d.add_argument("--chain", action="append", metavar="IMAGE",
+                   help="chained vbmeta image in root-descriptor order "
+                        "(boot, dtbo, recovery, vbmeta_system, vbmeta_vendor, …); "
+                        "repeat for each. Without it vbh is root-only and will "
+                        "not match the device's androidboot.vbmeta.digest")
     d.set_defaults(func=cmd_derive)
 
     c = sub.add_parser("compile", help="compile a profile TOML to a 120-byte binary")

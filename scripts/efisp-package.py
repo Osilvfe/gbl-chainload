@@ -108,6 +108,14 @@ def main():
     ap.add_argument("--unixnu-loader-efi", help="optional DarwinBoot.efi loader "
                                                "driver to embed as 0x0031")
     ap.add_argument("--stock-vbmeta", help="stock vbmeta image (mode 2 only)")
+    ap.add_argument("--chain", action="append", metavar="IMAGE",
+                    help="chained vbmeta image, in root-descriptor order "
+                         "(boot, dtbo, recovery, vbmeta_system, "
+                         "vbmeta_vendor, …); repeat for each. Mode 2 only. "
+                         "Without these the profile's vbh stays the "
+                         "root-only digest and will not match the "
+                         "device's androidboot.vbmeta.digest / KeyMint "
+                         "SET_VBH.")
     ap.add_argument("--oem", help="OEM patch group: oplus enables patch7/12/13; "
                                   "none (default) skips them; allowed for any --mode")
     ap.add_argument("--experimental-vbmeta-cmdline", action="store_true",
@@ -154,6 +162,11 @@ def main():
             die(f"input not found: {args.stock_vbmeta}")
     elif args.stock_vbmeta:
         die("--stock-vbmeta is only valid for --mode 2")
+    if args.chain and args.mode != "2":
+        die("--chain is only valid for --mode 2")
+    for c in args.chain or []:
+        if not os.path.isfile(c):
+            die(f"input not found: {c}")
     # --oem is allowed for any mode; abl-patcher always applies abl_permissive.
 
     gbl_bin = _resolve_tool("gbl", args.bin_dir)
@@ -189,8 +202,11 @@ def main():
         if args.mode == "2":
             toml = os.path.join(tmp, "profile.toml")
             pbin = os.path.join(tmp, "profile.bin")
-            run([gbl_bin, "mode2", "derive", args.stock_vbmeta, "-o", toml],
-                "gbl mode2 derive")
+            derive_argv = [gbl_bin, "mode2", "derive",
+                           args.stock_vbmeta, "-o", toml]
+            for c in args.chain or []:
+                derive_argv += ["--chain", c]
+            run(derive_argv, "gbl mode2 derive")
             run([gbl_bin, "mode2", "compile", toml, "-o", pbin],
                 "gbl mode2 compile")
             pack_extra = ["--mode2-profile", pbin]

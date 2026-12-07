@@ -42,6 +42,9 @@ shift || true
 # Capture argv per-subcommand so the assert_argv calls below can pin
 # what reached patch / pack / unwrap etc.
 printf '%s\n' "\$@" > "$OUT/\${sub}.argv"
+# mode2 has two actions (derive, compile); keep one file per action so
+# the derive argv is not overwritten by the following compile.
+printf '%s\n' "\$@" > "$OUT/\${sub}-\${1:-}.argv"
 exec "$REAL/gbl" "\$sub" "\$@"
 EOF
 chmod +x "$OUT/tools/gbl"
@@ -146,6 +149,30 @@ if [ -f "$VBMETA" ]; then
   assert_argv "$OUT/pack.argv" "0x02" "explicit patch11 preserves mode 2 manifest bits"
   "$H" scan-cached-abl "$OUT/mode2-patch11.efi" | grep -q 'status=0' \
     || { echo "FAIL: explicit patch11 output has no locatable cached-ABL overlay"; exit 1; }
+
+  # --chain forwarding: derive must receive every chained image, in order.
+  python3 - "$OUT" <<'CHAINIMG'
+import sys
+from pathlib import Path
+out = Path(sys.argv[1])
+for n in (1, 2):
+    h = bytearray(256)
+    h[0:4] = b"AVB0"
+    h[4:8] = n.to_bytes(4, "big")
+    (out / f"chain{n}.img").write_bytes(bytes(h))
+CHAINIMG
+  python3 scripts/efisp-package.py \
+    --abl "$ABL" --mode 2 --efi "$OUT/base.efi" --stock-vbmeta "$VBMETA" \
+    --chain "$OUT/chain1.img" --chain "$OUT/chain2.img" \
+    --tools-dir "$OUT/tools" --out "$OUT/mode2-chain.efi" \
+    >"$OUT/m2-chain.log" 2>&1 \
+    || { echo "FAIL: efisp-package.py --chain failed"; cat "$OUT/m2-chain.log"; exit 1; }
+  "$H" scan-cached-abl "$OUT/mode2-chain.efi" | grep -q 'status=0' \
+    || { echo "FAIL: --chain output has no locatable cached-ABL overlay"; exit 1; }
+  awk '/^--chain$/{getline v; print v}' "$OUT/mode2-derive.argv" > "$OUT/chain.order"
+  printf '%s\n' "$OUT/chain1.img" "$OUT/chain2.img" > "$OUT/chain.expected"
+  cmp "$OUT/chain.order" "$OUT/chain.expected" \
+    || { echo "FAIL: --chain not forwarded in order"; cat "$OUT/mode2-derive.argv"; exit 1; }
 fi
 
 for mode in 0 1; do
@@ -165,6 +192,17 @@ python3 scripts/efisp-package.py \
   --tools-dir "$OUT/tools" \
   --out "$OUT/bad.efi" >/dev/null 2>&1 \
   && { echo "FAIL: --stock-vbmeta accepted on mode 1"; exit 1; } || true
+
+# pre-flight gate: --chain outside mode 2 must abort with a clear message.
+if python3 scripts/efisp-package.py \
+  --abl "$ABL" --mode 1 --efi "$OUT/base.efi" --chain "$OUT/chain1.img" \
+  --tools-dir "$OUT/tools" --out "$OUT/bad-chain.efi" \
+  >"$OUT/bad-chain.log" 2>&1; then
+  echo "FAIL: --chain accepted on mode 1"; exit 1
+fi
+grep -qF -- '--chain is only valid for --mode 2' "$OUT/bad-chain.log" \
+  || { echo "FAIL: mode 1 --chain rejection message missing"; cat "$OUT/bad-chain.log"; exit 1; }
+[ ! -f "$OUT/bad-chain.efi" ] || { echo "FAIL: rejected --chain left an EFI"; exit 1; }
 
 # --oem on mode 0 must NOT be gated any more (covered by mode 0+oem case
 # above; this is the explicit negative-of-the-old-gate assertion).

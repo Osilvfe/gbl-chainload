@@ -349,12 +349,19 @@ fn read_u64_be(b: &[u8]) -> u64 {
     u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
 
-/// Derive a mode2 [`Profile`] from a stock vbmeta image.
+/// Derive a mode2 [`Profile`] from a stock vbmeta image (root only).
+///
+/// `vbh` is the digest of the root vbmeta blob only. That is **not** what a
+/// device with chain descriptors reports: ABL's `ComputeVbMetaDigest` hashes
+/// the root blob followed by every chained vbmeta blob in descriptor order and
+/// publishes it as `androidboot.vbmeta.digest`, and passes the same value to
+/// KeyMint `SET_VBH`. Use [`derive_with_chain`] when chain images are
+/// available, otherwise the profile's `vbh` will not match the device.
 ///
 /// The profile carries:
 /// - `rot_digest = SHA256(pubkey || 0x00)`
 /// - `pubkey_digest = SHA256(pubkey)`
-/// - `vbh = SHA256(vbmeta[0..header+auth+aux])`
+/// - `vbh = SHA256(root_blob)` (see [`derive_with_chain`] for the chain form)
 /// - `system_version` / `system_spl` encoded from the
 ///   `com.android.build.boot.os_version` and
 ///   `com.android.build.boot.security_patch` property descriptors.
@@ -365,6 +372,18 @@ fn read_u64_be(b: &[u8]) -> u64 {
 /// boot-state profile edit the resulting TOML before [`compile`].
 #[cfg(feature = "std")]
 pub fn derive(vbmeta: &[u8]) -> Result<Profile, DeriveError> {
+    derive_with_chain(vbmeta, &[])
+}
+
+/// Derive a mode2 [`Profile`] and compute `vbh` the way the device does.
+///
+/// `chain` holds the chained vbmeta blobs (boot, dtbo, recovery,
+/// vbmeta_system, vbmeta_vendor, …) **in root descriptor order**, each either a
+/// standalone vbmeta image or the vbmeta slice extracted from a partition
+/// footer. `vbh = SHA256(root_blob || chain[0] || chain[1] || …)`, matching
+/// ABL's `ComputeVbMetaDigest` and therefore `androidboot.vbmeta.digest`.
+#[cfg(feature = "std")]
+pub fn derive_with_chain(vbmeta: &[u8], chain: &[&[u8]]) -> Result<Profile, DeriveError> {
     use sha2::{Digest, Sha256};
 
     if vbmeta.len() < AVB_VBMETA_HEADER_SIZE {
@@ -430,8 +449,16 @@ pub fn derive(vbmeta: &[u8]) -> Result<Profile, DeriveError> {
     // pubkey_digest = SHA256(pubkey)
     let pubkey_digest: [u8; 32] = Sha256::digest(pubkey).into();
 
-    // vbh = SHA256(vbmeta[0..header+auth+aux])
-    let vbh: [u8; 32] = Sha256::digest(&vbmeta[..vbmeta_total as usize]).into();
+    // vbh = SHA256(root_blob || chained blobs), same order and same inputs as
+    // ABL's ComputeVbMetaDigest(). With no chain images this degrades to the
+    // root-only digest, which only matches devices without chain descriptors.
+    let mut vbh_ctx = Sha256::new();
+    vbh_ctx.update(&vbmeta[..vbmeta_total as usize]);
+    for blob in chain {
+        let len = vbmeta_blob_len(blob)?;
+        vbh_ctx.update(&blob[..len]);
+    }
+    let vbh: [u8; 32] = vbh_ctx.finalize().into();
 
     // Walk property descriptors in [desc_off, desc_off+desc_size).
     let aux_block_start = aux_off as usize;
@@ -503,6 +530,27 @@ pub fn derive(vbmeta: &[u8]) -> Result<Profile, DeriveError> {
         pubkey_digest,
         vbh,
     })
+}
+
+/// Length of the meaningful part of a vbmeta image (header + auth + aux).
+#[cfg(feature = "std")]
+fn vbmeta_blob_len(image: &[u8]) -> Result<usize, DeriveError> {
+    if image.len() < AVB_VBMETA_HEADER_SIZE {
+        return Err(DeriveError::TooSmall);
+    }
+    if &image[0..4] != &AVB_VBMETA_MAGIC[..] {
+        return Err(DeriveError::BadMagic);
+    }
+    let auth_size = read_u64_be(&image[12..20]);
+    let aux_size = read_u64_be(&image[20..28]);
+    let total = (AVB_VBMETA_HEADER_SIZE as u64)
+        .checked_add(auth_size)
+        .and_then(|x| x.checked_add(aux_size))
+        .ok_or(DeriveError::MalformedHeader)?;
+    if total > image.len() as u64 {
+        return Err(DeriveError::MalformedHeader);
+    }
+    Ok(total as usize)
 }
 
 #[cfg(feature = "std")]

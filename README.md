@@ -146,6 +146,11 @@ python3 scripts/efisp-package.py \
   --mode 2 \
   --oem oplus \
   --stock-vbmeta /path/to/stock_vbmeta.img \
+  --chain /path/to/boot.img \
+  --chain /path/to/dtbo.img \
+  --chain /path/to/recovery.img \
+  --chain /path/to/vbmeta_system.img \
+  --chain /path/to/vbmeta_vendor.img \
   --efi dist/gbl-chainload-debug-gcc5.efi \
   --out dist/efisp-payload/device-mode2-debug.efi
 
@@ -154,6 +159,7 @@ target/release/gbl inspect dist/efisp-payload/device-mode2-debug.efi
 
 - For mode-0 / mode-1, change `--mode` to `0` / `1` and remove `--stock-vbmeta`. Keep `--oem oplus` for the Oplus-specific patches.
 - mode-2 requires `--stock-vbmeta` for its TEE/SPU profile; patch11 stays disabled unless `--require-patch11` is explicitly added.
+- mode-2 also needs `--chain` for every chained vbmeta image, in root-descriptor order. The profile's `vbh` is `SHA256(root || chain…)` exactly like ABL's `ComputeVbMetaDigest()`, so it matches `androidboot.vbmeta.digest` and the KeyMint `SET_VBH` the bootloader installs. Each `--chain` accepts a standalone vbmeta image or a whole partition carrying an AVB footer. Without it, a root-only digest is derived and the tools warn that it will not match the device.
 - The **packaging script** forwards its mode to `gbl patch --mode`; it is not a base firmware build option.
 - The script unwraps, patches, derives the profile, and concatenates the payload; **it does not flash your device**.
 - `inspect` checks container structure and integrity, not hardware compatibility. Also verify that the final file fits the target EFISP partition.
@@ -293,6 +299,9 @@ python3 scripts/efisp-package.py \
   --abl /path/to/stock_abl.img \
   --mode 2 --oem oplus \
   --stock-vbmeta /path/to/stock_vbmeta.img \
+  --chain /path/to/boot.img --chain /path/to/dtbo.img \
+  --chain /path/to/recovery.img --chain /path/to/vbmeta_system.img \
+  --chain /path/to/vbmeta_vendor.img \
   --efi dist/gbl-chainload-debug-gcc5.efi \
   --unixnu-efi Build/unixnu/RELEASE/UniXNU.efi \
   --unixnu-loader-efi Build/unixnu/RELEASE/DarwinBoot.efi \
